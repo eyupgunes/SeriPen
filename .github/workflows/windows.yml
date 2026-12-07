@@ -1,0 +1,25 @@
+name: Windows build
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Build SeriPen
+        shell: powershell
+        run: .\build.ps1
+      - uses: actions/upload-artifact@v7
+        with:
+          name: SeriPen-Windows
+          path: SeriPen.exe
+          if-no-files-found: error

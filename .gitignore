@@ -1,0 +1,31 @@
+# Build outputs
+*.exe
+*.dll
+*.pdb
+bin/
+obj/
+artifacts/
+
+# Workspace and IDE data
+/CHAT-SUMMARY.md
+.codex/
+.agents/
+.aws/
+.vs/
+.vscode/
+*.user
+*.suo
+
+# Local settings and credentials
+settings.txt
+settings.txt.tmp
+.env
+.env.*
+*.pem
+*.key
+*.pfx
+*.p12
+
+# Windows Explorer
+Thumbs.db
+Desktop.ini
