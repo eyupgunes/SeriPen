@@ -56,8 +56,15 @@ namespace SeriPen
         }
         internal bool Pressure = true;
         internal int Mode;
-        internal int Shortcut;
-        internal int QuickModifier;
+        internal readonly ShortcutBinding[] Shortcuts = new ShortcutBinding[ShortcutBinding.ActionNames.Length];
+        internal readonly Color[] WheelPalette = (Color[])Palette.Clone();
+        internal int WheelScale = 100, FadeIn = 90, FadeOut = 120, SizeDeadZone = 10, SizeStepDistance = 7;
+
+        internal Preferences()
+        {
+            for (int index = 0; index < Shortcuts.Length; index++)
+                Shortcuts[index] = ShortcutBinding.Default((ShortcutAction)index);
+        }
 
         private static readonly string FilePath = Path.Combine(
             Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "SeriPen", "settings.txt");
@@ -78,15 +85,12 @@ namespace SeriPen
             try
             {
                 string[] lines = File.ReadAllLines(path);
-                int mode, shortcut;
+                int mode;
                 bool pressure;
                 if (lines.Length < 5) return settings;
                 if (bool.TryParse(lines[2], out pressure)) settings.Pressure = pressure;
                 if (int.TryParse(lines[3], out mode) && mode >= 0 && mode <= 2) settings.Mode = mode;
-                if (int.TryParse(lines[4], out shortcut) && shortcut >= 0 && shortcut < PenApp.Shortcuts.Length)
-                    settings.Shortcut = shortcut;
-                if (lines.Length >= 6 && int.TryParse(lines[5], out shortcut) &&
-                    shortcut >= 0 && shortcut < PenApp.QuickModifiers.Length) settings.QuickModifier = shortcut;
+                settings.ReadShortcuts(lines);
                 if (lines.Length >= 8)
                 {
                     ReadInk(settings.pen, lines[0], lines[1], false);
@@ -96,25 +100,65 @@ namespace SeriPen
                 {
                     ReadInk(settings.CurrentInk, lines[0], lines[1], true);
                 }
+                settings.ReadWheel(lines);
             }
             catch (IOException) { }
             catch (UnauthorizedAccessException) { }
             return settings;
         }
 
-        private static void ReadInk(InkOptions ink, string value, string width, bool legacy)
+        private void ReadShortcuts(string[] lines)
+        {
+            uint[] legacyDrawingKeys = { 0x50, 0x77, 0x79 };
+            uint[] legacyModifiers = { 3, 6, 5 };
+            int draw = ReadNumber(lines, 4, 0, 2, 0);
+            uint quick = legacyModifiers[ReadNumber(lines, 5, 0, 2, 0)];
+            Shortcuts[(int)ShortcutAction.Drawing] = new ShortcutBinding(3, legacyDrawingKeys[draw]);
+            for (int index = (int)ShortcutAction.Wheel; index <= (int)ShortcutAction.Eraser; index++)
+                Shortcuts[index] = new ShortcutBinding(quick, Shortcuts[index].Key);
+            for (int index = 0; index < Shortcuts.Length; index++)
+            {
+                ShortcutBinding binding;
+                if (lines.Length > 8 + index && ShortcutBinding.TryParse(lines[8 + index], out binding))
+                    Shortcuts[index] = binding;
+            }
+        }
+
+        private void ReadWheel(string[] lines)
+        {
+            int offset = 8 + Shortcuts.Length;
+            WheelScale = ReadNumber(lines, offset, 75, 140, WheelScale);
+            FadeIn = ReadNumber(lines, offset + 1, 0, 300, FadeIn);
+            FadeOut = ReadNumber(lines, offset + 2, 0, 300, FadeOut);
+            SizeDeadZone = ReadNumber(lines, offset + 3, 0, 25, SizeDeadZone);
+            SizeStepDistance = ReadNumber(lines, offset + 4, 3, 18, SizeStepDistance);
+            for (int index = 0; index < WheelPalette.Length && offset + 5 + index < lines.Length; index++)
+                WheelPalette[index] = ReadColor(lines[offset + 5 + index], Palette[index]);
+        }
+
+        private static int ReadNumber(string[] lines, int index, int min, int max, int fallback)
+        {
+            int value;
+            return index < lines.Length && int.TryParse(lines[index], out value) &&
+                value >= min && value <= max ? value : fallback;
+        }
+
+        private static Color ReadColor(string text, Color fallback)
         {
             try
             {
-                object parsed = ColorConverter.ConvertFromString(value);
-                if (parsed is Color)
-                {
-                    var color = (Color)parsed;
-                    if (!legacy || color != Palette[0]) ink.Color = color;
-                }
+                object parsed = ColorConverter.ConvertFromString(text);
+                if (parsed is Color) return (Color)parsed;
             }
             catch (FormatException) { }
             catch (NotSupportedException) { }
+            return fallback;
+        }
+
+        private static void ReadInk(InkOptions ink, string value, string width, bool legacy)
+        {
+            var color = ReadColor(value, ink.Color);
+            if (!legacy || color != Palette[0]) ink.Color = color;
             double size;
             if (double.TryParse(width, NumberStyles.Float, CultureInfo.InvariantCulture, out size) &&
                 size >= 1 && size <= 40 && (!legacy || size != 5)) ink.Size = size;
@@ -127,9 +171,14 @@ namespace SeriPen
             try
             {
                 Directory.CreateDirectory(Path.GetDirectoryName(path));
-                File.WriteAllLines(temporary, new[] { pen.Color.ToString(), pen.Size.ToString(CultureInfo.InvariantCulture),
-                    Pressure.ToString(), Mode.ToString(), Shortcut.ToString(), QuickModifier.ToString(),
-                    highlighter.Color.ToString(), highlighter.Size.ToString(CultureInfo.InvariantCulture) });
+                var lines = new List<string> { pen.Color.ToString(), pen.Size.ToString(CultureInfo.InvariantCulture),
+                    Pressure.ToString(), Mode.ToString(), "0", "0",
+                    highlighter.Color.ToString(), highlighter.Size.ToString(CultureInfo.InvariantCulture) };
+                foreach (var shortcut in Shortcuts) lines.Add(shortcut.Serialize());
+                lines.AddRange(new[] { WheelScale.ToString(), FadeIn.ToString(), FadeOut.ToString(),
+                    SizeDeadZone.ToString(), SizeStepDistance.ToString() });
+                foreach (var color in WheelPalette) lines.Add(color.ToString());
+                File.WriteAllLines(temporary, lines);
                 if (File.Exists(path)) File.Replace(temporary, path, null);
                 else File.Move(temporary, path);
             }
@@ -140,19 +189,11 @@ namespace SeriPen
 
     internal sealed class PenApp : Application
     {
-        private const uint CtrlAlt = 0x4003;
-        private const int FirstToolHotkey = 10, UndoHotkey = 30;
-        private static readonly uint[] QuickKeys = { 0x31, 0x32, 0x33, 0x57 };
-        private static readonly string[] QuickKeyNames = { "1", "2", "3", "W" };
-        internal static readonly string[] QuickModifiers = { "Ctrl + Alt", "Ctrl + Shift", "Alt + Shift" };
-        private static readonly uint[] QuickModifierFlags = { CtrlAlt, 0x4006, 0x4005 };
-        internal static readonly string[] Shortcuts = { "Ctrl + Alt + P", "Ctrl + Alt + F8", "Ctrl + Alt + F10" };
-        private static readonly uint[] ShortcutKeys = { 0x50, 0x77, 0x79 };
         private readonly Dictionary<string, InkOverlay> overlays = new Dictionary<string, InkOverlay>();
         private readonly HashSet<string> connected = new HashSet<string>();
         private readonly Stack<Action> history = new Stack<Action>();
         private readonly Preferences preferences = Preferences.Load();
-        private readonly HashSet<int> quickHotkeys = new HashSet<int>();
+        private readonly Dictionary<ShortcutAction, int> activeShortcuts = new Dictionary<ShortcutAction, int>();
         private readonly DispatcherTimer saveTimer = new DispatcherTimer(DispatcherPriority.Background)
         {
             Interval = TimeSpan.FromMilliseconds(200)
@@ -163,9 +204,8 @@ namespace SeriPen
         private Forms.NotifyIcon tray;
         private Forms.ToolStripMenuItem trayToggle;
         private HwndSource messages;
-        private int registered = -1;
         private bool drawing;
-        private bool undoRegistered, replayingInk;
+        private bool replayingInk;
 
         [STAThread]
         private static void Main()
@@ -210,11 +250,9 @@ namespace SeriPen
                 ParentWindow = new IntPtr(-3)
             });
             messages.AddHook(HandleMessage);
-            int preferred = preferences.Shortcut;
-            RegisterShortcut(preferred);
-            for (int index = 0; registered < 0 && index < Shortcuts.Length; index++)
-                if (index != preferred) RegisterShortcut(index);
-            RegisterQuickShortcuts(preferences.QuickModifier, true);
+            for (int index = 0; index < preferences.Shortcuts.Length; index++)
+                if (index != (int)ShortcutAction.Undo)
+                    StartShortcut((ShortcutAction)index, preferences.Shortcuts[index]);
 
             menu = new LauncherWindow(this);
             menu.Closing += HideMenu;
@@ -225,7 +263,7 @@ namespace SeriPen
             trayMenu.Items.Add("Settings", null, delegate { OpenSettings(); });
             trayMenu.Items.Add("Quick wheel", null, delegate { ToggleWheel(); });
             trayMenu.Items.Add("Undo last stroke", null, delegate { Undo(); });
-            trayMenu.Items.Add("Clear ink", null, delegate { Clear(); });
+            trayMenu.Items.Add("Clear all", null, delegate { Clear(); });
             trayMenu.Items.Add("Exit", null, delegate { Shutdown(); });
             tray = new Forms.NotifyIcon
             {
@@ -240,52 +278,76 @@ namespace SeriPen
             ShowMenu();
         }
 
-        internal bool RegisterShortcut(int index)
+        internal bool IsShortcutActive(ShortcutAction action)
         {
-            if (registered == index) return true;
-            if (!Native.RegisterHotKey(messages.Handle, index + 1, CtrlAlt, ShortcutKeys[index]))
-                return false;
-            if (registered >= 0) Native.UnregisterHotKey(messages.Handle, registered + 1);
-            registered = preferences.Shortcut = index;
-            if (menu != null) menu.UpdateShortcut(index);
-            ScheduleSave();
-            return true;
+            return activeShortcuts.ContainsKey(action);
         }
 
-        internal int RegisteredShortcut { get { return registered; } }
-
-        internal bool RegisterQuickShortcuts(int modifier, bool allowPartial = false)
+        internal string ShortcutLabel(ShortcutAction action)
         {
-            if (!allowPartial && modifier == preferences.QuickModifier) return true;
-            var acquired = new List<int>();
-            int firstId = FirstToolHotkey + modifier * QuickKeys.Length;
-            for (int index = 0; index < QuickKeys.Length; index++)
-            {
-                int id = firstId + index;
-                if (Native.RegisterHotKey(messages.Handle, id, QuickModifierFlags[modifier], QuickKeys[index]))
-                    acquired.Add(id);
-            }
-            if (!allowPartial && acquired.Count != QuickKeys.Length)
-            {
-                foreach (int id in acquired) Native.UnregisterHotKey(messages.Handle, id);
-                return false;
-            }
-            foreach (int id in quickHotkeys) Native.UnregisterHotKey(messages.Handle, id);
-            quickHotkeys.Clear();
-            foreach (int id in acquired) quickHotkeys.Add(id);
-            preferences.QuickModifier = modifier;
-            ScheduleSave();
-            return true;
+            var binding = preferences.Shortcuts[(int)action];
+            if (!binding.Enabled) return "Disabled";
+            if (!IsShortcutActive(action) && (action != ShortcutAction.Undo || drawing)) return "Unavailable";
+            return binding.ToString();
         }
 
-        internal string QuickShortcutStatus()
+        internal string SetShortcut(ShortcutAction action, ShortcutBinding binding)
         {
-            var unavailable = new List<string>();
-            int firstId = FirstToolHotkey + preferences.QuickModifier * QuickKeys.Length;
-            for (int index = 0; index < QuickKeys.Length; index++)
-                if (!quickHotkeys.Contains(firstId + index)) unavailable.Add(QuickKeyNames[index]);
-            return unavailable.Count == 0 ? string.Empty :
-                "Unavailable shortcuts: " + string.Join(", ", unavailable) + ".";
+            int index = (int)action;
+            for (int other = 0; other < preferences.Shortcuts.Length; other++)
+                if (binding.Enabled && other != index && preferences.Shortcuts[other].Matches(binding))
+                    return "That shortcut is assigned to " + ShortcutBinding.ActionNames[other] + ".";
+            if (binding.Enabled && preferences.Shortcuts[index].Matches(binding) && IsShortcutActive(action))
+                return null;
+
+            int newId = 0;
+            if (binding.Enabled)
+            {
+                newId = NextShortcutId(action);
+                if (!Native.RegisterHotKey(messages.Handle, newId, binding.Modifiers | 0x4000, binding.Key))
+                    return "Windows could not register that shortcut. It may be reserved or already in use.";
+            }
+
+            StopShortcut(action);
+            if (newId != 0)
+            {
+                if (action == ShortcutAction.Undo && !drawing) Native.UnregisterHotKey(messages.Handle, newId);
+                else activeShortcuts.Add(action, newId);
+            }
+            preferences.Shortcuts[index] = binding;
+            menu.UpdateShortcut();
+            if (action == ShortcutAction.Drawing && drawing && !binding.Enabled)
+            {
+                ShowAboveOverlay(menu);
+                if (settings != null && settings.IsVisible) ShowAboveOverlay(settings);
+            }
+            if (wheel != null) wheel.SyncPen();
+            ScheduleSave();
+            return null;
+        }
+
+        private int NextShortcutId(ShortcutAction action)
+        {
+            int first = (int)action + 1;
+            int current;
+            return activeShortcuts.TryGetValue(action, out current) && current == first
+                ? first + preferences.Shortcuts.Length : first;
+        }
+
+        private void StartShortcut(ShortcutAction action, ShortcutBinding binding)
+        {
+            if (!binding.Enabled) return;
+            int id = NextShortcutId(action);
+            if (Native.RegisterHotKey(messages.Handle, id, binding.Modifiers | 0x4000, binding.Key))
+                activeShortcuts.Add(action, id);
+        }
+
+        private void StopShortcut(ShortcutAction action)
+        {
+            int id;
+            if (!activeShortcuts.TryGetValue(action, out id)) return;
+            Native.UnregisterHotKey(messages.Handle, id);
+            activeShortcuts.Remove(action);
         }
 
         internal void SelectTool(int mode)
@@ -308,6 +370,12 @@ namespace SeriPen
             saveTimer.Start();
         }
 
+        internal void UpdateWheelSettings()
+        {
+            if (wheel != null) wheel.SyncPen();
+            ScheduleSave();
+        }
+
         internal void ToggleWheel()
         {
             ToggleWheel(0);
@@ -324,21 +392,17 @@ namespace SeriPen
         {
             if (wheel != null) wheel.Dismiss();
             drawing = !drawing;
-            if (drawing)
-                undoRegistered = Native.RegisterHotKey(messages.Handle, UndoHotkey, 0x4002, 0x5A);
-            else if (undoRegistered)
-            {
-                Native.UnregisterHotKey(messages.Handle, UndoHotkey);
-                undoRegistered = false;
-            }
-            if (drawing && registered >= 0)
+            if (drawing) StartShortcut(ShortcutAction.Undo, preferences.Shortcuts[(int)ShortcutAction.Undo]);
+            else StopShortcut(ShortcutAction.Undo);
+            if (settings != null) settings.SyncShortcuts();
+            if (drawing && IsShortcutActive(ShortcutAction.Drawing))
             {
                 menu.Hide();
                 if (settings != null) settings.Hide();
             }
             foreach (var entry in overlays)
                 if (connected.Contains(entry.Key)) entry.Value.SetDrawing(drawing);
-            if (drawing && registered < 0) ShowMenu();
+            if (drawing && !IsShortcutActive(ShortcutAction.Drawing)) ShowMenu();
             trayToggle.Text = drawing ? "Stop drawing" : "Start drawing";
             tray.Text = drawing ? "SeriPen • Drawing" : "SeriPen";
             menu.UpdateDrawing(drawing);
@@ -352,6 +416,7 @@ namespace SeriPen
 
         internal void Clear()
         {
+            if (wheel != null) wheel.Dismiss();
             var snapshots = new Dictionary<StrokeCollection, StrokeCollection>();
             foreach (var overlay in overlays.Values)
             {
@@ -402,7 +467,7 @@ namespace SeriPen
         private void HideMenu(object sender, CancelEventArgs e)
         {
             e.Cancel = true;
-            if (drawing && registered < 0) ToggleDrawing();
+            if (drawing && !IsShortcutActive(ShortcutAction.Drawing)) ToggleDrawing();
             menu.Hide();
         }
 
@@ -446,16 +511,25 @@ namespace SeriPen
         {
             if (message != Native.Hotkey) return IntPtr.Zero;
             int id = wParam.ToInt32();
-            if (registered >= 0 && id == registered + 1) ToggleDrawing();
-            else if (id == UndoHotkey && undoRegistered) Undo();
-            else if (!quickHotkeys.Contains(id)) return IntPtr.Zero;
-            else
+            ShortcutAction? action = null;
+            foreach (var pair in activeShortcuts)
             {
-                int action = (id - FirstToolHotkey) % QuickKeys.Length;
-                if (action == QuickKeys.Length - 1) ToggleWheel((int)QuickKeys[action]);
-                else SelectTool(action);
+                if (pair.Value != id) continue;
+                action = pair.Key;
+                break;
             }
+            if (!action.HasValue) return IntPtr.Zero;
             handled = true;
+            switch (action.Value)
+            {
+                case ShortcutAction.Drawing: ToggleDrawing(); break;
+                case ShortcutAction.Wheel: ToggleWheel((int)preferences.Shortcuts[(int)ShortcutAction.Wheel].Key); break;
+                case ShortcutAction.Pen: SelectTool(0); break;
+                case ShortcutAction.Highlighter: SelectTool(1); break;
+                case ShortcutAction.Eraser: SelectTool(2); break;
+                case ShortcutAction.Undo: Undo(); break;
+                case ShortcutAction.Clear: Clear(); break;
+            }
             return IntPtr.Zero;
         }
 
@@ -471,9 +545,7 @@ namespace SeriPen
             }
             if (messages != null)
             {
-                if (registered >= 0) Native.UnregisterHotKey(messages.Handle, registered + 1);
-                if (undoRegistered) Native.UnregisterHotKey(messages.Handle, UndoHotkey);
-                foreach (int id in quickHotkeys) Native.UnregisterHotKey(messages.Handle, id);
+                foreach (int id in activeShortcuts.Values) Native.UnregisterHotKey(messages.Handle, id);
                 messages.Dispose();
             }
             preferences.Save();

@@ -9,9 +9,11 @@ namespace SeriPen
     {
         private readonly Button toggle;
         private readonly TextBlock shortcut;
+        private readonly PenApp app;
 
         internal LauncherWindow(PenApp app)
         {
+            this.app = app;
             Title = "SeriPen";
             Width = 336;
             SizeToContent = SizeToContent.Height;
@@ -41,14 +43,18 @@ namespace SeriPen
             options.ColumnDefinitions.Add(new ColumnDefinition());
             panel.Children.Add(options);
             var wheel = SecondaryButton("Quick wheel");
-            wheel.Click += delegate { Hide(); app.ToggleWheel(); };
+            wheel.Click += delegate
+            {
+                if (app.IsShortcutActive(ShortcutAction.Drawing)) Hide();
+                app.ToggleWheel();
+            };
             options.Children.Add(wheel);
             var settings = SecondaryButton("Settings");
             settings.Click += delegate { app.OpenSettings(); };
             Grid.SetColumn(settings, 2);
             options.Children.Add(settings);
             UpdateDrawing(false);
-            UpdateShortcut(app.RegisteredShortcut);
+            UpdateShortcut();
         }
 
         internal void UpdateDrawing(bool drawing)
@@ -56,9 +62,10 @@ namespace SeriPen
             toggle.Content = drawing ? "Stop drawing" : "Start drawing";
         }
 
-        internal void UpdateShortcut(int index)
+        internal void UpdateShortcut()
         {
-            shortcut.Text = index >= 0 ? PenApp.Shortcuts[index] : "Drawing shortcut unavailable";
+            shortcut.Text = app.IsShortcutActive(ShortcutAction.Drawing)
+                ? app.ShortcutLabel(ShortcutAction.Drawing) : "Use the button below to toggle drawing";
         }
 
         private static Button SecondaryButton(string text)

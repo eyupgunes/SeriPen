@@ -9,7 +9,8 @@ namespace SeriPen
     internal sealed class SettingsWindow : Window
     {
         private readonly Border swatch;
-        private readonly TextBlock shortcutStatus;
+        private readonly PenApp app;
+        private readonly TextBlock[] shortcutRows = new TextBlock[ShortcutBinding.ActionNames.Length];
         private readonly Preferences preferences;
         private readonly ComboBox mode;
         private readonly Slider size;
@@ -20,11 +21,13 @@ namespace SeriPen
 
         internal SettingsWindow(PenApp app, Preferences settings)
         {
+            this.app = app;
             preferences = settings;
             Title = "SeriPen Settings";
-            Width = 408;
-            SizeToContent = SizeToContent.Height;
-            ResizeMode = ResizeMode.NoResize;
+            Width = 480;
+            Height = 510;
+            MinWidth = 360;
+            MinHeight = 340;
             WindowStartupLocation = WindowStartupLocation.CenterScreen;
             Topmost = true;
             Background = new SolidColorBrush(Color.FromRgb(245, 247, 250));
@@ -32,14 +35,15 @@ namespace SeriPen
             FontFamily = new FontFamily("Segoe UI");
             FontSize = 14;
 
-            var root = new StackPanel { Margin = new Thickness(22, 17, 22, 20) };
+            var root = new DockPanel { Margin = new Thickness(22, 17, 22, 20) };
             Content = root;
-            root.Children.Add(new TextBlock { Text = "Settings", FontSize = 26, FontWeight = FontWeights.SemiBold,
-                Margin = new Thickness(0, 0, 0, 14) });
-            var tabs = new TabControl { MinHeight = 278 };
+            var heading = new TextBlock { Text = "Settings", FontSize = 26, FontWeight = FontWeights.SemiBold,
+                Margin = new Thickness(0, 0, 0, 14) };
+            DockPanel.SetDock(heading, Dock.Top);
+            root.Children.Add(heading);
+            var tabs = new TabControl();
             root.Children.Add(tabs);
-            var panel = new StackPanel { Margin = new Thickness(13, 0, 13, 13) };
-            tabs.Items.Add(new TabItem { Header = "Pen", Content = panel });
+            var panel = AddTab(tabs, "Tools");
             panel.Children.Add(Label("Tool"));
             mode = new ComboBox { Height = 30, ItemsSource = Preferences.Tools,
                 SelectedIndex = settings.Mode };
@@ -65,13 +69,10 @@ namespace SeriPen
             palette.Children.Add(custom);
             custom.Click += delegate
             {
-                using (var picker = new Forms.ColorDialog { FullOpen = true, Color = System.Drawing.Color.FromArgb(
-                    settings.Color.R, settings.Color.G, settings.Color.B) })
-                {
-                    if (picker.ShowDialog(new DialogOwner(this)) != Forms.DialogResult.OK) return;
-                    settings.Color = Color.FromRgb(picker.Color.R, picker.Color.G, picker.Color.B);
-                    app.UpdatePen();
-                }
+                Color color;
+                if (!PickColor(settings.Color, out color)) return;
+                settings.Color = color;
+                app.UpdatePen();
             };
             swatch.Background = new SolidColorBrush(settings.Color);
 
@@ -95,57 +96,175 @@ namespace SeriPen
             mode.SelectionChanged += delegate { if (!syncing) app.SelectTool(mode.SelectedIndex); };
             SyncPen();
 
-            panel = new StackPanel { Margin = new Thickness(13, 0, 13, 13) };
-            tabs.Items.Add(new TabItem { Header = "Shortcuts", Content = panel });
-            panel.Children.Add(Label("Drawing shortcut"));
-            var shortcut = new ComboBox { ItemsSource = PenApp.Shortcuts, Height = 30,
-                SelectedIndex = app.RegisteredShortcut };
-            panel.Children.Add(shortcut);
-            shortcutStatus = new TextBlock { Foreground = Brushes.DarkSlateGray, FontSize = 12,
-                TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 5, 0, 0) };
-            panel.Children.Add(shortcutStatus);
-            shortcutStatus.Text = shortcut.SelectedIndex >= 0 ? "Press once to draw. Press again to return to your desktop."
-                : "The shortcuts are in use. Free one in the other app, then select it here.";
-            bool restoring = false;
-            shortcut.SelectionChanged += delegate
+            BuildShortcutsTab(tabs);
+            BuildWheelTab(tabs);
+        }
+
+        private void BuildShortcutsTab(TabControl tabs)
+        {
+            var panel = AddTab(tabs, "Shortcuts");
+            var actions = new ListBox { Margin = new Thickness(0, 12, 0, 0) };
+            System.Windows.Automation.AutomationProperties.SetName(actions, "Shortcut action");
+            panel.Children.Add(actions);
+            foreach (string name in ShortcutBinding.ActionNames)
             {
-                if (restoring || shortcut.SelectedIndex < 0) return;
-                if (app.RegisterShortcut(shortcut.SelectedIndex))
-                {
-                    shortcutStatus.Text = "Press once to draw. Press again to return to your desktop.";
-                    return;
-                }
-                shortcutStatus.Text = shortcut.SelectedItem + " is already in use.";
-                restoring = true;
-                shortcut.SelectedIndex = app.RegisteredShortcut;
-                restoring = false;
+                var row = new TextBlock { Padding = new Thickness(3) };
+                shortcutRows[actions.Items.Count] = row;
+                actions.Items.Add(row);
+            }
+            SyncShortcuts();
+
+            panel.Children.Add(Label("Modifiers and key"));
+            var bindingRow = new Grid();
+            bindingRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(2, GridUnitType.Star) });
+            bindingRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            panel.Children.Add(bindingRow);
+            var modifiers = new ComboBox { Height = 30, Margin = new Thickness(0, 0, 6, 0),
+                ItemsSource = Array.ConvertAll(ShortcutBinding.ModifierChoices, ShortcutBinding.ModifierLabel) };
+            var keys = new ComboBox { Height = 30, ItemsSource = Array.ConvertAll(ShortcutBinding.KeyChoices, ShortcutBinding.KeyLabel) };
+            System.Windows.Automation.AutomationProperties.SetName(modifiers, "Shortcut modifiers");
+            System.Windows.Automation.AutomationProperties.SetName(keys, "Shortcut key");
+            modifiers.SelectionChanged += delegate { keys.IsEnabled = modifiers.SelectedIndex > 0; };
+            bindingRow.Children.Add(modifiers);
+            bindingRow.Children.Add(keys);
+            Grid.SetColumn(keys, 1);
+
+            var buttons = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 8, 0, 0) };
+            var apply = ButtonFor("Apply shortcut");
+            var reset = ButtonFor("Use default");
+            buttons.Children.Add(apply);
+            buttons.Children.Add(reset);
+            panel.Children.Add(buttons);
+            var status = new TextBlock { FontSize = 12, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 7, 0, 0) };
+            panel.Children.Add(status);
+            panel.Children.Add(new TextBlock { Text = "Hold the wheel shortcut for gestures. Undo works while drawing.",
+                Foreground = Brushes.DarkSlateGray, TextWrapping = TextWrapping.Wrap, FontSize = 12,
+                Margin = new Thickness(0, 7, 0, 0) });
+
+            Action<ShortcutBinding> showBinding = delegate(ShortcutBinding binding)
+            {
+                modifiers.SelectedIndex = Array.IndexOf(ShortcutBinding.ModifierChoices, binding.Modifiers);
+                keys.SelectedIndex = Math.Max(0, Array.IndexOf(ShortcutBinding.KeyChoices, binding.Key));
+            };
+            Action<ShortcutBinding> saveBinding = delegate(ShortcutBinding binding)
+            {
+                var action = (ShortcutAction)actions.SelectedIndex;
+                string error = app.SetShortcut(action, binding);
+                status.Foreground = error == null ? Brushes.DarkGreen : Brushes.DarkRed;
+                status.Text = error ?? "Shortcut saved.";
+                if (error != null) return;
+                showBinding(binding);
+                SyncShortcuts();
             };
 
-            panel.Children.Add(Label("Tool and wheel modifiers"));
-            var modifiers = new ComboBox { ItemsSource = PenApp.QuickModifiers, Height = 30,
-                SelectedIndex = settings.QuickModifier };
-            panel.Children.Add(modifiers);
-            panel.Children.Add(new TextBlock { Text = "1  Pen     2  Highlighter     3  Eraser     W  Quick wheel",
-                TextWrapping = TextWrapping.Wrap, FontSize = 13, Margin = new Thickness(0, 6, 0, 0) });
-            panel.Children.Add(new TextBlock { Text = "Hold W for wheel gestures. Ctrl + Z undoes ink while drawing.",
-                TextWrapping = TextWrapping.Wrap, FontSize = 12, Margin = new Thickness(0, 6, 0, 0) });
-            var quickStatus = new TextBlock { Text = app.QuickShortcutStatus(), FontSize = 12,
-                Foreground = Brushes.DarkRed, TextWrapping = TextWrapping.Wrap };
-            panel.Children.Add(quickStatus);
-            modifiers.SelectionChanged += delegate
+            actions.SelectionChanged += delegate
             {
-                if (restoring || modifiers.SelectedIndex < 0) return;
-                if (app.RegisterQuickShortcuts(modifiers.SelectedIndex))
-                {
-                    quickStatus.Text = app.QuickShortcutStatus();
-                    return;
-                }
-                quickStatus.Text = "At least one shortcut with " + modifiers.SelectedItem + " is already in use.";
-                restoring = true;
-                modifiers.SelectedIndex = settings.QuickModifier;
-                restoring = false;
+                if (actions.SelectedIndex < 0) return;
+                showBinding(preferences.Shortcuts[actions.SelectedIndex]);
+                status.Text = string.Empty;
             };
+            apply.Click += delegate
+            {
+                if (actions.SelectedIndex < 0 || modifiers.SelectedIndex < 0 || keys.SelectedIndex < 0) return;
+                saveBinding(new ShortcutBinding(ShortcutBinding.ModifierChoices[modifiers.SelectedIndex],
+                    ShortcutBinding.KeyChoices[keys.SelectedIndex]));
+            };
+            reset.Click += delegate
+            {
+                if (actions.SelectedIndex >= 0) saveBinding(ShortcutBinding.Default((ShortcutAction)actions.SelectedIndex));
+            };
+            actions.SelectedIndex = 0;
+        }
 
+        internal void SyncShortcuts()
+        {
+            for (int index = 0; index < shortcutRows.Length; index++)
+                shortcutRows[index].Text = ShortcutBinding.ActionNames[index] + "   ·   " + app.ShortcutLabel((ShortcutAction)index);
+        }
+
+        private void BuildWheelTab(TabControl tabs)
+        {
+            var panel = AddTab(tabs, "Wheel");
+            panel.Children.Add(Label("Wheel palette"));
+            var swatches = new WrapPanel();
+            panel.Children.Add(swatches);
+            var buttons = new Button[preferences.WheelPalette.Length];
+            for (int index = 0; index < buttons.Length; index++)
+            {
+                int slot = index;
+                string name = "Wheel color " + (slot + 1);
+                var button = new Button { Width = 31, Height = 31, Margin = new Thickness(0, 0, 6, 5),
+                    Background = new SolidColorBrush(preferences.WheelPalette[slot]), ToolTip = name };
+                System.Windows.Automation.AutomationProperties.SetName(button, name);
+                button.Click += delegate
+                {
+                    Color color;
+                    if (!PickColor(preferences.WheelPalette[slot], out color)) return;
+                    preferences.WheelPalette[slot] = color;
+                    button.Background = new SolidColorBrush(color);
+                    app.UpdateWheelSettings();
+                };
+                buttons[slot] = button;
+                swatches.Children.Add(button);
+            }
+            var resetPalette = ButtonFor("Reset palette");
+            resetPalette.HorizontalAlignment = HorizontalAlignment.Left;
+            resetPalette.Click += delegate
+            {
+                Array.Copy(Preferences.Palette, preferences.WheelPalette, buttons.Length);
+                for (int index = 0; index < buttons.Length; index++)
+                    buttons[index].Background = new SolidColorBrush(preferences.WheelPalette[index]);
+                app.UpdateWheelSettings();
+            };
+            panel.Children.Add(resetPalette);
+            AddWheelSlider(panel, "Wheel size", "%", 75, 140, preferences.WheelScale,
+                value => preferences.WheelScale = value);
+            AddWheelSlider(panel, "Fade in", " ms", 0, 300, preferences.FadeIn,
+                value => preferences.FadeIn = value);
+            AddWheelSlider(panel, "Fade out", " ms", 0, 300, preferences.FadeOut,
+                value => preferences.FadeOut = value);
+            AddWheelSlider(panel, "Resize dead zone", " px", 0, 25, preferences.SizeDeadZone,
+                value => preferences.SizeDeadZone = value);
+            AddWheelSlider(panel, "Drag distance per size step", " px", 3, 18, preferences.SizeStepDistance,
+                value => preferences.SizeStepDistance = value);
+        }
+
+        private void AddWheelSlider(StackPanel panel, string name, string unit, int minimum, int maximum,
+            int initial, Action<int> change)
+        {
+            var label = Label(name + " · " + initial + unit);
+            panel.Children.Add(label);
+            var slider = new Slider { Minimum = minimum, Maximum = maximum, Value = initial,
+                TickFrequency = 1, IsSnapToTickEnabled = true };
+            System.Windows.Automation.AutomationProperties.SetName(slider, name);
+            slider.ValueChanged += delegate
+            {
+                int value = (int)slider.Value;
+                label.Text = name + " · " + value + unit;
+                change(value);
+                app.UpdateWheelSettings();
+            };
+            panel.Children.Add(slider);
+        }
+
+        private bool PickColor(Color current, out Color selected)
+        {
+            selected = current;
+            using (var picker = new Forms.ColorDialog { FullOpen = true,
+                Color = System.Drawing.Color.FromArgb(current.R, current.G, current.B) })
+            {
+                if (picker.ShowDialog(new DialogOwner(this)) != Forms.DialogResult.OK) return false;
+                selected = Color.FromRgb(picker.Color.R, picker.Color.G, picker.Color.B);
+                return true;
+            }
+        }
+
+        private static StackPanel AddTab(TabControl tabs, string title)
+        {
+            var panel = new StackPanel { Margin = new Thickness(13, 0, 13, 13) };
+            var scroll = new ScrollViewer { VerticalScrollBarVisibility = ScrollBarVisibility.Auto, Content = panel };
+            tabs.Items.Add(new TabItem { Header = title, Content = scroll });
+            return panel;
         }
 
         internal void SyncPen()

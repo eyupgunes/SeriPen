@@ -17,7 +17,7 @@ namespace SeriPen
         private const int Diameter = 248, Center = Diameter / 2;
         private const int OuterRadius = 121, InnerRadius = 72;
         private const int ToolRadius = 18, ToolOrbit = 97;
-        private const double SizeDeadZone = 10, SizeStepDistance = 7;
+        private const int ClearTarget = 3;
         private const double Segment = Math.PI / 3;
         private static readonly Brush Accent = new SolidColorBrush(Color.FromRgb(139, 225, 255));
         private static readonly Brush Dark = new SolidColorBrush(Color.FromRgb(13, 23, 36));
@@ -32,6 +32,7 @@ namespace SeriPen
         private readonly Preferences preferences;
         private readonly Path[] sectors = new Path[Preferences.Palette.Length];
         private readonly Button[] tools = new Button[Preferences.Tools.Length];
+        private readonly Button clearAll;
         private readonly TextBlock size, tool;
         private readonly Button increaseSize, decreaseSize;
         private readonly Ellipse sizePreview;
@@ -43,7 +44,7 @@ namespace SeriPen
         private Point openingPoint;
         private Point? contactAnchor;
         private double startingSize;
-        private bool usedGesture, closing, sizeLocked;
+        private bool closing, sizeLocked;
         private bool CanSelectColor { get { return preferences.HasInkTool && !sizeLocked; } }
 
         internal QuickWheel(PenApp app, Preferences settings)
@@ -62,7 +63,7 @@ namespace SeriPen
             Topmost = true;
             FontFamily = new FontFamily("Segoe UI");
 
-            canvas = new Canvas();
+            canvas = new Canvas { Width = Diameter, Height = Diameter };
             Content = canvas;
             var disc = new Ellipse { Width = Diameter, Height = Diameter, Fill = Dark,
                 Stroke = Rim, StrokeThickness = 1 };
@@ -72,9 +73,7 @@ namespace SeriPen
             {
                 int slot = index;
                 double middle = (index + 0.5) * Segment - Math.PI / 2;
-                var sector = new Path { Data = Wedge(middle), Fill = new SolidColorBrush(Preferences.Palette[index]),
-                    StrokeLineJoin = PenLineJoin.Round, ToolTip = Preferences.ColorNames[index] };
-                AutomationProperties.SetName(sector, Preferences.ColorNames[index]);
+                var sector = new Path { Data = Wedge(middle), StrokeLineJoin = PenLineJoin.Round };
                 sector.MouseLeftButtonUp += delegate
                 {
                     if (hotkey == 0 && !closing) PickAndClose(slot);
@@ -113,19 +112,10 @@ namespace SeriPen
             {
                 int mode = index;
                 string name = Preferences.Tools[index];
-                var icon = new Path { Data = Geometry.Parse(ToolIcons[index]), StrokeThickness = 1.6,
-                    StrokeStartLineCap = PenLineCap.Round, StrokeEndLineCap = PenLineCap.Round,
-                    StrokeLineJoin = PenLineJoin.Round, Width = 21, Height = 21, Stretch = Stretch.Uniform };
-                var button = new Button { Width = ToolRadius * 2, Height = ToolRadius * 2, Padding = new Thickness(5),
-                    Focusable = false, Content = icon, ToolTip = name, Template = MenuButton.Template(ToolRadius) };
-                AutomationProperties.SetName(button, name);
-                button.Click += delegate { PickToolAndClose(mode); };
-                Point position = ToolCenter(index);
-                Canvas.SetLeft(button, position.X - ToolRadius);
-                Canvas.SetTop(button, position.Y - ToolRadius);
-                tools[index] = button;
-                canvas.Children.Add(button);
+                tools[index] = AddTarget(name, ToolIcons[index], ToolCenter(index), delegate { PickToolAndClose(mode); });
             }
+            clearAll = AddTarget("Clear all", "M3,5 H19 M8,5 V3 H14 V5 M5,5 L6,19 H16 L17,5 M9,9 V15 M13,9 V15",
+                ClearCenter, app.Clear);
 
             canvas.PreviewMouseLeftButtonDown += delegate(object sender, MouseButtonEventArgs args)
             {
@@ -152,9 +142,9 @@ namespace SeriPen
             };
             canvas.MouseMove += delegate(object sender, MouseEventArgs args)
             {
-                if (hotkey == 0) UpdateHover(args.GetPosition(canvas));
+                if (hotkey == 0 && IsOpen) UpdateHover(args.GetPosition(canvas));
             };
-            canvas.MouseLeave += delegate { if (hotkey == 0) SetHover(-1, -1); };
+            canvas.MouseLeave += delegate { if (hotkey == 0 && IsOpen) SetHover(-1, -1); };
             canvas.LostMouseCapture += delegate { CancelContact(); };
             canvas.LostStylusCapture += delegate { CancelContact(); };
 
@@ -173,29 +163,32 @@ namespace SeriPen
         {
             hotkey = virtualKey != 0 && Native.IsKeyDown(virtualKey) ? virtualKey : 0;
             opened = DateTime.UtcNow;
-            usedGesture = false;
             contactAnchor = null;
             sizeLocked = false;
             closing = false;
-            SetHover(-1, -1);
+            hover = hoverTool = -1;
             SyncPen();
             Native.SetClickThrough(handle, false);
 
+            double scale = preferences.WheelScale / 100.0;
+            canvas.LayoutTransform = new ScaleTransform(scale, scale);
+            Width = Height = Diameter * scale;
             var cursor = Forms.Cursor.Position;
             var area = Forms.Screen.FromPoint(cursor).WorkingArea;
             uint moveOnly = Native.KeepSize | Native.PositionWithoutActivation;
             Native.SetWindowPos(handle, Native.Topmost, area.Left + area.Width / 2, area.Top + area.Height / 2,
                 0, 0, moveOnly);
-            int diameter = (int)Math.Ceiling(Diameter * Native.GetDpiForWindow(handle) / 96.0);
+            int diameter = (int)Math.Ceiling(Width * Native.GetDpiForWindow(handle) / 96.0);
             int left = Math.Max(area.Left, Math.Min(cursor.X - diameter / 2, area.Right - diameter));
             int top = Math.Max(area.Top, Math.Min(cursor.Y - diameter / 2, area.Bottom - diameter));
 
             BeginAnimation(OpacityProperty, null);
-            Opacity = 0;
+            Opacity = preferences.FadeIn == 0 ? 1 : 0;
             Show();
+            UpdateLayout();
             Native.SetWindowPos(handle, Native.Topmost, left, top, 0, 0, moveOnly);
             openingPoint = CursorPosition();
-            BeginAnimation(OpacityProperty, Fade(0, 1, 90));
+            if (preferences.FadeIn > 0) BeginAnimation(OpacityProperty, Fade(0, 1, preferences.FadeIn));
             if (hotkey != 0) releaseTimer.Start();
         }
 
@@ -208,7 +201,12 @@ namespace SeriPen
             CancelContact();
             ReleaseContactCapture();
             Native.SetClickThrough(handle, true);
-            var animation = Fade(Opacity, 0, 120);
+            if (preferences.FadeOut == 0)
+            {
+                Hide();
+                return;
+            }
+            var animation = Fade(Opacity, 0, preferences.FadeOut);
             animation.Completed += delegate { if (closing) Hide(); };
             BeginAnimation(OpacityProperty, animation);
         }
@@ -217,7 +215,7 @@ namespace SeriPen
         {
             if (!IsOpen || !preferences.HasInkTool || hotkey == 0 || !Native.IsKeyDown(hotkey)) return false;
             Point point = CursorPosition();
-            if (ToolAt(point) >= 0 || (point - new Point(Center, Center)).Length > InnerRadius - 8) return false;
+            if ((point - new Point(Center, Center)).Length > InnerRadius - 8) return false;
             if (contactAnchor.HasValue) return true;
             contactAnchor = point;
             startingSize = preferences.Size;
@@ -254,12 +252,36 @@ namespace SeriPen
             }
             for (int index = 0; index < sectors.Length; index++)
             {
-                bool hovered = CanSelectColor && index == hover;
-                bool selected = CanSelectColor && Preferences.Palette[index] == preferences.Color;
-                sectors[index].Fill = CanSelectColor ? new SolidColorBrush(Preferences.Palette[index]) : Brushes.SlateGray;
+                Color color = preferences.WheelPalette[index];
+                SetFill(sectors[index], CanSelectColor ? color : Colors.SlateGray);
+                string name = color == Preferences.Palette[index] ? Preferences.ColorNames[index] : color.ToString();
+                if ((string)sectors[index].ToolTip == name) continue;
+                sectors[index].ToolTip = name;
+                AutomationProperties.SetName(sectors[index], name);
+            }
+            clearAll.ToolTip = app.IsShortcutActive(ShortcutAction.Clear)
+                ? "Clear all (" + app.ShortcutLabel(ShortcutAction.Clear) + ")" : "Clear all";
+            increaseSize.IsEnabled = preferences.HasInkTool && preferences.Size < 40;
+            decreaseSize.IsEnabled = preferences.HasInkTool && preferences.Size > 1;
+            size.Text = preferences.HasInkTool ? preferences.Size.ToString("0") + " px" : "—";
+            sizePreview.Visibility = preferences.HasInkTool ? Visibility.Visible : Visibility.Hidden;
+            sizePreview.Width = sizePreview.Height = preferences.Size;
+            SetFill(sizePreview, preferences.Color);
+            sizePreview.StrokeThickness = preferences.Size >= 4 ? 0.75 : 0;
+            tool.Text = sizeLocked ? "COLORS LOCKED" : Preferences.Tools[preferences.Mode].ToUpperInvariant();
+            RefreshHighlights();
+        }
+
+        private void RefreshHighlights()
+        {
+            bool canSelect = CanSelectColor;
+            for (int index = 0; index < sectors.Length; index++)
+            {
+                bool hovered = canSelect && index == hover;
+                bool selected = canSelect && preferences.WheelPalette[index] == preferences.Color;
                 sectors[index].Stroke = hovered ? Brushes.White : selected ? Accent : Rim;
                 sectors[index].StrokeThickness = hovered ? 3 : selected ? 2 : 1;
-                sectors[index].Opacity = !CanSelectColor ? 0.30 : hover < 0 || hovered ? 1 : 0.62;
+                sectors[index].Opacity = !canSelect ? 0.30 : hover < 0 || hovered ? 1 : 0.62;
             }
             for (int index = 0; index < tools.Length; index++)
             {
@@ -267,14 +289,19 @@ namespace SeriPen
                 tools[index].Background = highlighted ? Accent : Dark;
                 ((Path)tools[index].Content).Stroke = highlighted ? Dark : Accent;
             }
-            increaseSize.IsEnabled = preferences.HasInkTool && preferences.Size < 40;
-            decreaseSize.IsEnabled = preferences.HasInkTool && preferences.Size > 1;
-            size.Text = preferences.HasInkTool ? preferences.Size.ToString("0") + " px" : "—";
-            sizePreview.Visibility = preferences.HasInkTool ? Visibility.Visible : Visibility.Hidden;
-            sizePreview.Width = sizePreview.Height = preferences.Size;
-            sizePreview.Fill = new SolidColorBrush(preferences.Color);
-            sizePreview.StrokeThickness = preferences.Size >= 4 ? 0.75 : 0;
-            tool.Text = sizeLocked ? "COLORS LOCKED" : Preferences.Tools[preferences.Mode].ToUpperInvariant();
+            clearAll.Background = hoverTool == ClearTarget ? Brushes.MistyRose : Dark;
+            ((Path)clearAll.Content).Stroke = hoverTool == ClearTarget ? Brushes.Maroon : Brushes.LightPink;
+        }
+
+        private static void SetFill(Shape shape, Color color)
+        {
+            var brush = shape.Fill as SolidColorBrush;
+            if (brush == null || brush.Color != color)
+            {
+                brush = new SolidColorBrush(color);
+                brush.Freeze();
+                shape.Fill = brush;
+            }
         }
 
         private void TrackShortcut(object sender, EventArgs args)
@@ -286,8 +313,9 @@ namespace SeriPen
             {
                 releaseTimer.Stop();
                 hotkey = 0;
-                if (hoverTool >= 0) PickToolAndClose(hoverTool);
-                else if (hover >= 0 || usedGesture || (DateTime.UtcNow - opened).TotalMilliseconds >= 180)
+                if (hoverTool == ClearTarget) app.Clear();
+                else if (hoverTool >= 0) PickToolAndClose(hoverTool);
+                else if (hover >= 0 || sizeLocked || (DateTime.UtcNow - opened).TotalMilliseconds >= 180)
                     PickAndClose(hover);
                 return;
             }
@@ -300,22 +328,22 @@ namespace SeriPen
             if (!contactAnchor.HasValue) return;
             Vector movement = point - contactAnchor.Value;
             double upward = -movement.Y;
-            double distance = Math.Max(0, Math.Abs(upward) - SizeDeadZone);
-            int steps = Math.Sign(upward) * (int)(distance / SizeStepDistance);
+            double distance = Math.Max(0, Math.Abs(upward) - preferences.SizeDeadZone);
+            int steps = Math.Sign(upward) * (int)(distance / preferences.SizeStepDistance);
             ChangeSize(startingSize + steps);
         }
 
         private Point CursorPosition()
         {
             var screen = Forms.Cursor.Position;
-            return PointFromScreen(new Point(screen.X, screen.Y));
+            return canvas.PointFromScreen(new Point(screen.X, screen.Y));
         }
 
         private void PickAndClose(int index)
         {
             if (index >= 0 && CanSelectColor)
             {
-                preferences.Color = Preferences.Palette[index];
+                preferences.Color = preferences.WheelPalette[index];
                 app.UpdatePen();
             }
             Dismiss();
@@ -330,7 +358,7 @@ namespace SeriPen
 
         private void UpdateHover(Point point)
         {
-            int mode = ToolAt(point);
+            int mode = !sizeLocked && (point - ClearCenter).Length <= ToolRadius ? ClearTarget : ToolAt(point);
             SetHover(mode >= 0 || !CanSelectColor ? -1 : ColorAt(point), mode);
         }
 
@@ -339,7 +367,7 @@ namespace SeriPen
             if (hover == color && hoverTool == mode) return;
             hover = color;
             hoverTool = mode;
-            SyncPen();
+            RefreshHighlights();
         }
 
         private void ChangeSize(double value)
@@ -354,7 +382,6 @@ namespace SeriPen
         {
             if (sizeLocked) return;
             sizeLocked = true;
-            usedGesture = true;
             hover = -1;
             SyncPen();
         }
@@ -385,8 +412,7 @@ namespace SeriPen
         private static int ColorAt(Point point)
         {
             double x = point.X - Center, y = point.Y - Center;
-            double radius = Math.Sqrt(x * x + y * y);
-            if (radius < InnerRadius) return -1;
+            if (x * x + y * y < InnerRadius * InnerRadius) return -1;
             return (int)Math.Floor((Math.Atan2(y, x) + Math.PI / 2 + 2 * Math.PI) / Segment) %
                 Preferences.Palette.Length;
         }
@@ -401,6 +427,23 @@ namespace SeriPen
         private static Point ToolCenter(int index)
         {
             return Polar(ToolOrbit, -Math.PI / 2 + index * 2 * Segment);
+        }
+
+        private static Point ClearCenter { get { return new Point(Center, Center + ToolOrbit); } }
+
+        private Button AddTarget(string name, string shape, Point position, Action action)
+        {
+            var icon = new Path { Data = Geometry.Parse(shape), StrokeThickness = 1.6,
+                StrokeStartLineCap = PenLineCap.Round, StrokeEndLineCap = PenLineCap.Round,
+                StrokeLineJoin = PenLineJoin.Round, Width = 21, Height = 21, Stretch = Stretch.Uniform };
+            var button = new Button { Width = ToolRadius * 2, Height = ToolRadius * 2, Padding = new Thickness(5),
+                Focusable = false, Content = icon, ToolTip = name, Template = MenuButton.Template(ToolRadius) };
+            AutomationProperties.SetName(button, name);
+            button.Click += delegate { if (IsOpen) action(); };
+            Canvas.SetLeft(button, position.X - ToolRadius);
+            Canvas.SetTop(button, position.Y - ToolRadius);
+            canvas.Children.Add(button);
+            return button;
         }
 
         private static Geometry Wedge(double middle)

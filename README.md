@@ -4,16 +4,19 @@ SeriPen is a lightweight Windows screen annotation tool for drawing over apps wi
 
 ## Run
 
-Open `SeriPen.exe` on Windows 10 or 11 with .NET Framework 4.8 or later. Open **Settings** to change pen pressure, color, size, or shortcut options. The pen and highlighter remember their settings separately.
+Open `SeriPen.exe` on Windows 10 or 11 with .NET Framework 4.8 or later. **Settings** has tabs for Tools, Shortcuts, and Wheel. The pen and highlighter remember their colors and sizes separately.
 
 | Default shortcut | Action |
 | --- | --- |
 | Ctrl + Alt + P | Show or hide the drawing overlay |
 | Ctrl + Alt + W | Open the quick wheel |
 | Ctrl + Alt + 1 / 2 / 3 | Select pen / highlighter / eraser |
+| Ctrl + Alt + X | Clear all ink |
 | Ctrl + Z | Undo ink while the drawing overlay is active |
 
-Hold the wheel shortcut and point toward a color segment, then release to pick it. Use the three circular tool buttons to switch tools. To resize, touch the center and drag up or down while holding the shortcut. The color ring dims during resizing and the center previews the new width.
+Hold the wheel shortcut and point toward a color segment, then release to pick it. Use the circular tool buttons to switch tools or the trash icon at the bottom to clear all ink. A clear can be undone in a single step. To resize, touch the center and drag up or down while holding the shortcut. The color ring dims during resizing and the center previews the new width.
+
+Each shortcut can be changed or disabled independently. Select an action in the Shortcuts tab, choose its modifiers and key, and click **Apply shortcut**. The Wheel tab lets you customize the palette, wheel size, fade timings, and resize gesture sensitivity.
 
 Closing the launcher leaves SeriPen in the notification area. Use **Exit** from the tray menu to quit.
 
