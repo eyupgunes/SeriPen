@@ -13,6 +13,8 @@ namespace SeriPen
     internal sealed class InkOverlay : Window
     {
         private readonly IntPtr handle;
+        private System.Drawing.Rectangle bounds;
+        private InkCanvasEditingMode editingMode = InkCanvasEditingMode.Ink;
         internal readonly InkCanvas Canvas;
 
         internal InkOverlay(Screen screen)
@@ -34,7 +36,8 @@ namespace SeriPen
                 ClipToBounds = true,
                 Focusable = false,
                 IsManipulationEnabled = false,
-                EditingModeInverted = InkCanvasEditingMode.EraseByStroke
+                EditingMode = InkCanvasEditingMode.None,
+                EditingModeInverted = InkCanvasEditingMode.None
             };
             Stylus.SetIsPressAndHoldEnabled(Canvas, false);
             Stylus.SetIsFlicksEnabled(Canvas, false);
@@ -51,13 +54,16 @@ namespace SeriPen
             handle = helper.EnsureHandle();
             Native.MakeNonActivating(handle);
             Position(screen);
-            Show();
-            SetDrawing(false);
         }
 
         internal void Position(Screen screen)
         {
-            var bounds = screen.Bounds;
+            bounds = screen.Bounds;
+            if (IsVisible) PositionWindow();
+        }
+
+        private void PositionWindow()
+        {
             Native.SetWindowPos(handle, Native.Topmost, bounds.X, bounds.Y, bounds.Width, bounds.Height,
                 Native.PositionWithoutActivation);
         }
@@ -66,20 +72,35 @@ namespace SeriPen
         {
             if (!enabled)
             {
-                // Release an in-progress stroke before handing input back to the desktop.
-                if (Canvas.IsStylusCaptured) Canvas.ReleaseStylusCapture();
-                if (Canvas.IsMouseCaptured) Canvas.ReleaseMouseCapture();
-                Native.ShowWindow(handle, Native.Hide);
+                StopEditing();
+                Hide();
                 return;
             }
 
-            Native.SetWindowPos(handle, Native.Topmost, 0, 0, 0, 0, Native.PositionWithoutActivation |
-                Native.KeepPosition | Native.KeepSize | Native.Show);
+            if (!IsVisible) Show();
+            PositionWindow();
+            EnableEditing();
         }
 
-        internal void Apply(Preferences settings)
+        private void StopEditing()
         {
-            Canvas.EditingMode = settings.Mode == 2 ? InkCanvasEditingMode.EraseByStroke : InkCanvasEditingMode.Ink;
+            // Let InkCanvas finish its current stroke before deactivating its input handlers.
+            if (Canvas.IsStylusCaptured) Canvas.ReleaseStylusCapture();
+            if (Canvas.IsMouseCaptured) Canvas.ReleaseMouseCapture();
+            Canvas.EditingMode = InkCanvasEditingMode.None;
+            Canvas.EditingModeInverted = InkCanvasEditingMode.None;
+        }
+
+        private void EnableEditing()
+        {
+            Canvas.EditingMode = editingMode;
+            Canvas.EditingModeInverted = InkCanvasEditingMode.EraseByStroke;
+        }
+
+        internal void Apply(Preferences settings, bool reselectTool = false)
+        {
+            if (reselectTool) StopEditing();
+            editingMode = settings.Mode == 2 ? InkCanvasEditingMode.EraseByStroke : InkCanvasEditingMode.Ink;
             Canvas.DefaultDrawingAttributes = new DrawingAttributes
             {
                 Color = settings.Color,
@@ -89,6 +110,7 @@ namespace SeriPen
                 IgnorePressure = !settings.Pressure || settings.Mode == 1,
                 StylusTip = settings.Mode == 1 ? StylusTip.Rectangle : StylusTip.Ellipse
             };
+            if (IsVisible) EnableEditing();
         }
 
     }
@@ -97,8 +119,8 @@ namespace SeriPen
     {
         private const int ExtendedStyle = -20, NoActivate = 0x08000000, ToolWindow = 0x80;
         private const int MouseActivate = 0x21, PointerActivate = 0x024B, DoNotActivate = 3;
-        internal const int Hotkey = 0x0312, Hide = 0;
-        internal const uint PositionWithoutActivation = 0x10, KeepPosition = 2, KeepSize = 1, Show = 0x40;
+        internal const int Hotkey = 0x0312;
+        internal const uint PositionWithoutActivation = 0x10, KeepPosition = 2, KeepSize = 1;
         internal static readonly IntPtr Topmost = new IntPtr(-1);
 
         internal static void MakeNonActivating(IntPtr handle)
@@ -138,9 +160,6 @@ namespace SeriPen
 
         [DllImport("user32.dll")]
         internal static extern uint GetDpiForWindow(IntPtr window);
-
-        [DllImport("user32.dll")]
-        internal static extern bool ShowWindow(IntPtr window, int command);
 
         [DllImport("user32.dll")]
         internal static extern bool SetWindowPos(IntPtr window, IntPtr after, int x, int y, int width, int height, uint flags);

@@ -24,6 +24,7 @@ namespace SeriPen
 {
     internal sealed class Preferences
     {
+        private const int WheelSettingsOffset = 8 + (int)ShortcutAction.Redo;
         private sealed class InkOptions
         {
             internal Color Color;
@@ -101,6 +102,7 @@ namespace SeriPen
                     ReadInk(settings.CurrentInk, lines[0], lines[1], true);
                 }
                 settings.ReadWheel(lines);
+                settings.ReadRedoShortcut(lines);
             }
             catch (IOException) { }
             catch (UnauthorizedAccessException) { }
@@ -116,7 +118,7 @@ namespace SeriPen
             Shortcuts[(int)ShortcutAction.Drawing] = new ShortcutBinding(3, legacyDrawingKeys[draw]);
             for (int index = (int)ShortcutAction.Wheel; index <= (int)ShortcutAction.Eraser; index++)
                 Shortcuts[index] = new ShortcutBinding(quick, Shortcuts[index].Key);
-            for (int index = 0; index < Shortcuts.Length; index++)
+            for (int index = 0; index < (int)ShortcutAction.Redo; index++)
             {
                 ShortcutBinding binding;
                 if (lines.Length > 8 + index && ShortcutBinding.TryParse(lines[8 + index], out binding))
@@ -126,7 +128,7 @@ namespace SeriPen
 
         private void ReadWheel(string[] lines)
         {
-            int offset = 8 + Shortcuts.Length;
+            int offset = WheelSettingsOffset;
             WheelScale = ReadNumber(lines, offset, 75, 140, WheelScale);
             FadeIn = ReadNumber(lines, offset + 1, 0, 300, FadeIn);
             FadeOut = ReadNumber(lines, offset + 2, 0, 300, FadeOut);
@@ -134,6 +136,24 @@ namespace SeriPen
             SizeStepDistance = ReadNumber(lines, offset + 4, 3, 18, SizeStepDistance);
             for (int index = 0; index < WheelPalette.Length && offset + 5 + index < lines.Length; index++)
                 WheelPalette[index] = ReadColor(lines[offset + 5 + index], Palette[index]);
+        }
+
+        private void ReadRedoShortcut(string[] lines)
+        {
+            int offset = WheelSettingsOffset + 5 + WheelPalette.Length;
+            int redo = (int)ShortcutAction.Redo;
+            ShortcutBinding binding;
+            if (offset < lines.Length && ShortcutBinding.TryParse(lines[offset], out binding))
+            {
+                Shortcuts[redo] = binding;
+                return;
+            }
+            for (int index = 0; index < redo; index++)
+                if (Shortcuts[index].Matches(Shortcuts[redo]))
+                {
+                    Shortcuts[redo] = default(ShortcutBinding);
+                    return;
+                }
         }
 
         private static int ReadNumber(string[] lines, int index, int min, int max, int fallback)
@@ -174,10 +194,12 @@ namespace SeriPen
                 var lines = new List<string> { pen.Color.ToString(), pen.Size.ToString(CultureInfo.InvariantCulture),
                     Pressure.ToString(), Mode.ToString(), "0", "0",
                     highlighter.Color.ToString(), highlighter.Size.ToString(CultureInfo.InvariantCulture) };
-                foreach (var shortcut in Shortcuts) lines.Add(shortcut.Serialize());
+                for (int index = 0; index < (int)ShortcutAction.Redo; index++)
+                    lines.Add(Shortcuts[index].Serialize());
                 lines.AddRange(new[] { WheelScale.ToString(), FadeIn.ToString(), FadeOut.ToString(),
                     SizeDeadZone.ToString(), SizeStepDistance.ToString() });
                 foreach (var color in WheelPalette) lines.Add(color.ToString());
+                lines.Add(Shortcuts[(int)ShortcutAction.Redo].Serialize());
                 File.WriteAllLines(temporary, lines);
                 if (File.Exists(path)) File.Replace(temporary, path, null);
                 else File.Move(temporary, path);
@@ -191,7 +213,8 @@ namespace SeriPen
     {
         private readonly Dictionary<string, InkOverlay> overlays = new Dictionary<string, InkOverlay>();
         private readonly HashSet<string> connected = new HashSet<string>();
-        private readonly Stack<Action> history = new Stack<Action>();
+        private readonly Stack<Action<bool>> history = new Stack<Action<bool>>();
+        private readonly Stack<Action<bool>> redoHistory = new Stack<Action<bool>>();
         private readonly Preferences preferences = Preferences.Load();
         private readonly Dictionary<ShortcutAction, int> activeShortcuts = new Dictionary<ShortcutAction, int>();
         private readonly DispatcherTimer saveTimer = new DispatcherTimer(DispatcherPriority.Background)
@@ -251,7 +274,7 @@ namespace SeriPen
             });
             messages.AddHook(HandleMessage);
             for (int index = 0; index < preferences.Shortcuts.Length; index++)
-                if (index != (int)ShortcutAction.Undo)
+                if (!RequiresDrawing((ShortcutAction)index))
                     StartShortcut((ShortcutAction)index, preferences.Shortcuts[index]);
 
             menu = new LauncherWindow(this);
@@ -262,7 +285,8 @@ namespace SeriPen
             trayMenu.Items.Add("Open menu", null, delegate { ShowMenu(); });
             trayMenu.Items.Add("Settings", null, delegate { OpenSettings(); });
             trayMenu.Items.Add("Quick wheel", null, delegate { ToggleWheel(); });
-            trayMenu.Items.Add("Undo last stroke", null, delegate { Undo(); });
+            trayMenu.Items.Add("Undo ink", null, delegate { Undo(); });
+            trayMenu.Items.Add("Redo ink", null, delegate { Redo(); });
             trayMenu.Items.Add("Clear all", null, delegate { Clear(); });
             trayMenu.Items.Add("Exit", null, delegate { Shutdown(); });
             tray = new Forms.NotifyIcon
@@ -287,7 +311,7 @@ namespace SeriPen
         {
             var binding = preferences.Shortcuts[(int)action];
             if (!binding.Enabled) return "Disabled";
-            if (!IsShortcutActive(action) && (action != ShortcutAction.Undo || drawing)) return "Unavailable";
+            if (!IsShortcutActive(action) && (!RequiresDrawing(action) || drawing)) return "Unavailable";
             return binding.ToString();
         }
 
@@ -311,7 +335,7 @@ namespace SeriPen
             StopShortcut(action);
             if (newId != 0)
             {
-                if (action == ShortcutAction.Undo && !drawing) Native.UnregisterHotKey(messages.Handle, newId);
+                if (RequiresDrawing(action) && !drawing) Native.UnregisterHotKey(messages.Handle, newId);
                 else activeShortcuts.Add(action, newId);
             }
             preferences.Shortcuts[index] = binding;
@@ -350,15 +374,20 @@ namespace SeriPen
             activeShortcuts.Remove(action);
         }
 
+        private static bool RequiresDrawing(ShortcutAction action)
+        {
+            return action == ShortcutAction.Undo || action == ShortcutAction.Redo;
+        }
+
         internal void SelectTool(int mode)
         {
             preferences.Mode = mode;
-            UpdatePen();
+            UpdatePen(true);
         }
 
-        internal void UpdatePen()
+        internal void UpdatePen(bool reselectTool = false)
         {
-            foreach (var overlay in overlays.Values) overlay.Apply(preferences);
+            foreach (var overlay in overlays.Values) overlay.Apply(preferences, reselectTool);
             if (settings != null) settings.SyncPen();
             if (wheel != null) wheel.SyncPen();
             ScheduleSave();
@@ -392,8 +421,16 @@ namespace SeriPen
         {
             if (wheel != null) wheel.Dismiss();
             drawing = !drawing;
-            if (drawing) StartShortcut(ShortcutAction.Undo, preferences.Shortcuts[(int)ShortcutAction.Undo]);
-            else StopShortcut(ShortcutAction.Undo);
+            if (drawing)
+            {
+                StartShortcut(ShortcutAction.Undo, preferences.Shortcuts[(int)ShortcutAction.Undo]);
+                StartShortcut(ShortcutAction.Redo, preferences.Shortcuts[(int)ShortcutAction.Redo]);
+            }
+            else
+            {
+                StopShortcut(ShortcutAction.Undo);
+                StopShortcut(ShortcutAction.Redo);
+            }
             if (settings != null) settings.SyncShortcuts();
             if (drawing && IsShortcutActive(ShortcutAction.Drawing))
             {
@@ -410,8 +447,26 @@ namespace SeriPen
 
         internal void Undo()
         {
-            if (history.Count == 0) return;
-            WithoutHistory(history.Pop());
+            Replay(history, redoHistory, false);
+        }
+
+        internal void Redo()
+        {
+            Replay(redoHistory, history, true);
+        }
+
+        private void Replay(Stack<Action<bool>> source, Stack<Action<bool>> destination, bool forward)
+        {
+            if (source.Count == 0) return;
+            var change = source.Peek();
+            WithoutHistory(delegate { change(forward); });
+            destination.Push(source.Pop());
+        }
+
+        private void RecordChange(Action<bool> change)
+        {
+            history.Push(change);
+            redoHistory.Clear();
         }
 
         internal void Clear()
@@ -425,9 +480,13 @@ namespace SeriPen
             }
             if (snapshots.Count == 0) return;
             WithoutHistory(delegate { foreach (var strokes in snapshots.Keys) strokes.Clear(); });
-            history.Push(delegate
+            RecordChange(delegate(bool forward)
             {
-                foreach (var snapshot in snapshots) snapshot.Key.Add(snapshot.Value);
+                foreach (var snapshot in snapshots)
+                {
+                    if (forward) snapshot.Key.Remove(snapshot.Value);
+                    else snapshot.Key.Add(snapshot.Value);
+                }
             });
         }
 
@@ -491,10 +550,10 @@ namespace SeriPen
                     canvas.Strokes.StrokesChanged += delegate(object sender, StrokeCollectionChangedEventArgs e)
                     {
                         if (replayingInk) return;
-                        history.Push(delegate
+                        RecordChange(delegate(bool forward)
                         {
-                            canvas.Strokes.Remove(e.Added);
-                            canvas.Strokes.Add(e.Removed);
+                            canvas.Strokes.Remove(forward ? e.Removed : e.Added);
+                            canvas.Strokes.Add(forward ? e.Added : e.Removed);
                         });
                     };
                     overlay.Apply(preferences);
@@ -528,6 +587,7 @@ namespace SeriPen
                 case ShortcutAction.Highlighter: SelectTool(1); break;
                 case ShortcutAction.Eraser: SelectTool(2); break;
                 case ShortcutAction.Undo: Undo(); break;
+                case ShortcutAction.Redo: Redo(); break;
                 case ShortcutAction.Clear: Clear(); break;
             }
             return IntPtr.Zero;

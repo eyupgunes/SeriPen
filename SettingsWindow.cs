@@ -137,7 +137,7 @@ namespace SeriPen
             panel.Children.Add(buttons);
             var status = new TextBlock { FontSize = 12, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 7, 0, 0) };
             panel.Children.Add(status);
-            panel.Children.Add(new TextBlock { Text = "Hold the wheel shortcut for gestures. Undo works while drawing.",
+            panel.Children.Add(new TextBlock { Text = "Hold the wheel shortcut for gestures. Undo and redo work while drawing.",
                 Foreground = Brushes.DarkSlateGray, TextWrapping = TextWrapping.Wrap, FontSize = 12,
                 Margin = new Thickness(0, 7, 0, 0) });
 

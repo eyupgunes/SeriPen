@@ -5,7 +5,7 @@ using System.Windows.Input;
 
 namespace SeriPen
 {
-    internal enum ShortcutAction { Drawing, Wheel, Pen, Highlighter, Eraser, Undo, Clear }
+    internal enum ShortcutAction { Drawing, Wheel, Pen, Highlighter, Eraser, Undo, Clear, Redo }
 
     internal struct ShortcutBinding
     {
@@ -13,7 +13,7 @@ namespace SeriPen
         internal readonly uint Modifiers, Key;
 
         internal static readonly string[] ActionNames =
-            { "Toggle drawing", "Quick wheel", "Pen", "Highlighter", "Eraser", "Undo ink", "Clear all" };
+            { "Toggle drawing", "Quick wheel", "Pen", "Highlighter", "Eraser", "Undo ink", "Clear all", "Redo ink" };
         internal static readonly uint[] ModifierChoices =
             { 0, Control, Alt, Shift, Windows, Control | Alt, Control | Shift, Alt | Shift,
                 Control | Alt | Shift, Windows | Control, Windows | Alt, Windows | Shift,
@@ -25,7 +25,7 @@ namespace SeriPen
             new ShortcutBinding(Control | Alt, 0x50), new ShortcutBinding(Control | Alt, 0x57),
             new ShortcutBinding(Control | Alt, 0x31), new ShortcutBinding(Control | Alt, 0x32),
             new ShortcutBinding(Control | Alt, 0x33), new ShortcutBinding(Control, 0x5A),
-            new ShortcutBinding(Control | Alt, 0x58)
+            new ShortcutBinding(Control | Alt, 0x58), new ShortcutBinding(Control | Shift, 0x5A)
         };
 
         internal ShortcutBinding(uint modifiers, uint key)

@@ -13,6 +13,7 @@ Open `SeriPen.exe` on Windows 10 or 11 with .NET Framework 4.8 or later. **Setti
 | Ctrl + Alt + 1 / 2 / 3 | Select pen / highlighter / eraser |
 | Ctrl + Alt + X | Clear all ink |
 | Ctrl + Z | Undo ink while the drawing overlay is active |
+| Ctrl + Shift + Z | Redo ink while the drawing overlay is active |
 
 Hold the wheel shortcut and point toward a color segment, then release to pick it. Use the circular tool buttons to switch tools or the trash icon at the bottom to clear all ink. A clear can be undone in a single step. To resize, touch the center and drag up or down while holding the shortcut. The color ring dims during resizing and the center previews the new width.
 
